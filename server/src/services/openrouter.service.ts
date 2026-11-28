@@ -1,15 +1,25 @@
 import { GeminiService } from './gemini.service.js';
 
+export type PostAngle = 'SHORT_PUNCHY' | 'TECH_DEEP_DIVE' | 'STORY_LESSON' | 'BUILD_IN_PUBLIC';
+
 export interface DiffPostGenerationInput {
   platform?: string;
   toneProfile?: any;
   projectSummary: string;
-  commits: { sha: string; message: string; author?: string; modifiedFiles?: string[] }[];
+  commits: { sha: string; message: string; author?: string; modifiedFiles?: string[]; voiceNote?: string }[];
   allTouchedFiles: string[];
   gitDiff?: string;
   matchedGroupName?: string;
   depthContext?: string[];
+  angle?: PostAngle;
 }
+
+const ANGLE_INSTRUCTIONS: Record<PostAngle, string> = {
+  SHORT_PUNCHY: 'ANGLE: Short & Punchy. Write a crisp 4 to 7 line post. Lead with the exact change or trade-off, skip backstory, and end with one sharp question.',
+  TECH_DEEP_DIVE: 'ANGLE: Technical Deep Dive. Focus on implementation details, trade-offs, performance/latency implications, and exact modules/files touched.',
+  STORY_LESSON: 'ANGLE: Story / Lesson. Frame around what problem or friction motivated this commit, what changed, and the practical engineering lesson learned.',
+  BUILD_IN_PUBLIC: 'ANGLE: Casual Build-in-Public. Write as a grounded, conversational builder sharing real progress and honest reasoning with peers.',
+};
 
 export class OpenRouterService {
   private static get apiKey(): string {
@@ -47,9 +57,10 @@ export class OpenRouterService {
     const cleanCommits = input.commits
       .map(c => ({
         sha: c.sha ? c.sha.slice(0, 7) : 'commit',
-        message: c.message.replace(/#Pigeon\S*/g, '').trim(),
+        message: c.message.replace(/#Pigeon\S*/gi, '').trim(),
+        voiceNote: c.voiceNote?.trim() || undefined,
       }))
-      .filter(c => c.message.length > 0);
+      .filter(c => c.message.length > 0 || Boolean(c.voiceNote));
 
     const modules = Array.from(new Set(
       input.allTouchedFiles.map(f => {
@@ -72,6 +83,7 @@ export class OpenRouterService {
         allTouchedFiles: input.allTouchedFiles,
         matchedGroupName: input.matchedGroupName,
         depthContext: input.depthContext || input.allTouchedFiles,
+        angle: input.angle,
       });
     }
 
@@ -132,8 +144,17 @@ TOUCHED MODULES:
 ${modulesText}
 
 COMMITS IN PUSH:
-${cleanCommits.map((c, i) => `${i + 1}. [${c.sha}] ${c.message}`).join('\n')}
-
+${cleanCommits.map((c, i) => {
+  let entry = `${i + 1}. [${c.sha}] ${c.message}`;
+  if (c.voiceNote) {
+    entry += `\n   Developer's Voice Note: "${c.voiceNote}"`;
+  }
+  return entry;
+}).join('\n')}
+${cleanCommits.some(c => c.voiceNote) ? `
+DEVELOPER VOICE NOTES (First-hand spoken explanation from the engineer - prioritize this context!):
+${cleanCommits.filter(c => c.voiceNote).map(c => `- [${c.sha}]: "${c.voiceNote}"`).join('\n')}
+` : ''}
 PROJECT ARCHITECTURE SUMMARY:
 ${input.projectSummary.slice(0, 300) || 'Full-stack software engineering project'}
 
@@ -144,7 +165,7 @@ ${processedDiff}
 \`\`\`
 ` : 'Note: Unified diff not available for this push; synthesize directly from commit semantics and touched modules.'}
 
-Analyze what was ACTUALLY changed, added, removed, or refactored in the code diff above (e.g. state management, queries, API endpoints, error handling, deleted bloat). Write an authentic LinkedIn post reflecting this specific technical work.
+Analyze what was ACTUALLY changed, added, removed, or refactored in the code diff above (e.g. state management, queries, API endpoints, error handling, deleted bloat).${cleanCommits.some(c => c.voiceNote) ? ' Treat the Developer Voice Notes as the primary first-hand explanation of WHY this change was made, and weave that reasoning directly into the post.' : ''}${input.angle && ANGLE_INSTRUCTIONS[input.angle] ? `\n\n${ANGLE_INSTRUCTIONS[input.angle]}` : ''} Write an authentic LinkedIn post reflecting this specific technical work.
 
 Output ONLY the final LinkedIn post text with zero introductory commentary:
 `.trim();
@@ -199,6 +220,7 @@ Output ONLY the final LinkedIn post text with zero introductory commentary:
         allTouchedFiles: input.allTouchedFiles,
         matchedGroupName: input.matchedGroupName,
         depthContext: input.depthContext || input.allTouchedFiles,
+        angle: input.angle,
       });
     }
   }

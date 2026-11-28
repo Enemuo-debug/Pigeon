@@ -528,6 +528,38 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, accounts: initialAcc
     setEditedContent(post.content);
   };
 
+  const POST_ANGLES = [
+    { id: 'SHORT_PUNCHY', label: 'Short & Punchy' },
+    { id: 'TECH_DEEP_DIVE', label: 'Technical Deep Dive' },
+    { id: 'STORY_LESSON', label: 'Story / Lesson' },
+    { id: 'BUILD_IN_PUBLIC', label: 'Build in Public' },
+  ] as const;
+
+  const [regeneratingAngle, setRegeneratingAngle] = useState<{ postId: string; angle: string } | null>(null);
+
+  const handleRegenerateAngle = async (postId: string, angle: string, label: string) => {
+    setRegeneratingAngle({ postId, angle });
+    try {
+      const res = await fetch(`${API_BASE}/api/posts/${postId}/regenerate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ angle }),
+      });
+      const data = await res.json();
+      if (res.ok && data.success && data.content) {
+        setPosts(prev => prev.map(p => (p.id === postId ? { ...p, content: data.content } : p)));
+        showNotification(`Regenerated as "${label}"`);
+      } else {
+        showNotification(`Regenerate failed: ${data.error || 'Unknown error'}`);
+      }
+    } catch (err) {
+      console.error('Regenerate angle failed:', err);
+      showNotification('Network error while regenerating angle');
+    } finally {
+      setRegeneratingAngle(null);
+    }
+  };
+
   const handleSaveEdit = async () => {
     if (!editingDraft) return;
     try {
@@ -2040,6 +2072,35 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, accounts: initialAcc
                               <p className="text-xs sm:text-[13px] text-zinc-100 font-story leading-relaxed">
                                 {activePost.content}
                               </p>
+
+                              {/* 1-Click Regenerate Angle */}
+                              <div className="pt-3 border-t border-white/[0.06] flex flex-wrap items-center gap-2">
+                                <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-wider mr-1">
+                                  Regenerate Angle:
+                                </span>
+                                {POST_ANGLES.map(angleOption => {
+                                  const isLoadingThis =
+                                    regeneratingAngle?.postId === activePost.id &&
+                                    regeneratingAngle?.angle === angleOption.id;
+                                  const isBusy = regeneratingAngle?.postId === activePost.id;
+
+                                  return (
+                                    <button
+                                      key={angleOption.id}
+                                      disabled={isBusy}
+                                      onClick={() => handleRegenerateAngle(activePost.id, angleOption.id, angleOption.label)}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-mono transition-all flex items-center gap-1.5 border ${
+                                        isLoadingThis
+                                          ? 'bg-white text-black border-white font-semibold'
+                                          : 'bg-white/[0.04] text-zinc-300 border-white/[0.08] hover:bg-white/[0.1] hover:text-white cursor-pointer disabled:opacity-50'
+                                      }`}
+                                    >
+                                      <RefreshCw className={`w-3 h-3 ${isLoadingThis ? 'animate-spin' : ''}`} />
+                                      <span>{angleOption.label}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
                           )}
                         </div>

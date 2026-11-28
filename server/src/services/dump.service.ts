@@ -273,12 +273,19 @@ export class DumpService {
       };
     }
 
-    // 2. Aggregate commits information
+    // 2. Aggregate commits information and attach any #Pigeon.VN voice notes
+    const commitShas = commits.map(c => c.sha).filter(Boolean);
+    const commitNotes = commitShas.length > 0
+      ? await prisma.commitNote.findMany({ where: { commitSha: { in: commitShas } } })
+      : [];
+    const voiceNoteBySha = new Map(commitNotes.map(n => [n.commitSha, n.transcript]));
+
     const cleanCommits = commits.map(c => ({
       sha: c.sha,
-      message: (c.commit?.message || '').replace(/#Pigeon\S*/g, '').trim(),
+      message: (c.commit?.message || '').replace(/#Pigeon\S*/gi, '').trim(),
       author: c.commit?.author?.name || user.name || user.username,
-    })).filter(c => c.message.length > 0);
+      voiceNote: c.sha ? voiceNoteBySha.get(c.sha) : undefined,
+    })).filter(c => c.message.length > 0 || Boolean(c.voiceNote));
 
     const headSha = cleanCommits[0]?.sha || commits[0]?.sha || 'latest-dump';
     const oldestSha = cleanCommits[cleanCommits.length - 1]?.sha || headSha;

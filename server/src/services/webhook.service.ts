@@ -49,8 +49,11 @@ export class WebhookService {
    * Parses the commit message for #Pigeon or #Pigeon-g<GroupName>
    */
   static parseCommitTag(message: string): ParseTagResult {
+    // Strip #Pigeon.VN (Terminal Voice-to-Context) so it never triggers post creation on its own
+    const sanitizedMessage = (message || '').replace(/#Pigeon\.VN\b/gi, '');
+
     // Check for #Pigeon-g[-:_]?<GroupName> (e.g. #Pigeon-g-CoreTeam, #Pigeon-g:Brand, #Pigeon-gPersonal)
-    const groupMatch = message.match(/#Pigeon-g[-:_]?([A-Za-z0-9_-]+)/i);
+    const groupMatch = sanitizedMessage.match(/#Pigeon-g[-:_]?([A-Za-z0-9_-]+)/i);
     if (groupMatch) {
       const cleanGroupName = groupMatch[1].replace(/^[-:_]+/, '').replace(/[-:_]+$/, '').trim();
       if (cleanGroupName.length > 0) {
@@ -64,7 +67,7 @@ export class WebhookService {
     }
 
     // Check for broken group tag like '#Pigeon-g' without group name
-    if (/#Pigeon-g(?:\s|$|[-:_]\s)/i.test(message)) {
+    if (/#Pigeon-g(?:\s|$|[-:_]\s)/i.test(sanitizedMessage)) {
       return {
         hasPigeonTag: true,
         isGroupTargeted: true,
@@ -74,7 +77,7 @@ export class WebhookService {
     }
 
     // Standard broadcast tag #Pigeon
-    if (/#Pigeon\b/i.test(message)) {
+    if (/#Pigeon\b/i.test(sanitizedMessage)) {
       return {
         hasPigeonTag: true,
         isGroupTargeted: false,
@@ -238,17 +241,24 @@ export class WebhookService {
       return { ignored: true, reason: 'No connected social accounts found' };
     }
 
-    // 5. Aggregate commit messages and touched files across the entire push
+    // 5. Aggregate commit messages, voice notes, and touched files across the entire push
+    const commitShas = push.commits.map(c => c.sha).filter(Boolean);
+    const commitNotes = commitShas.length > 0
+      ? await prisma.commitNote.findMany({ where: { commitSha: { in: commitShas } } })
+      : [];
+    const voiceNoteBySha = new Map(commitNotes.map(n => [n.commitSha, n.transcript]));
+
     const cleanCommits: PushCommitItem[] = push.commits.map(c => ({
       sha: c.sha || 'latest',
-      message: (c.message || '').replace(/#Pigeon\S*/g, '').trim(),
+      message: (c.message || '').replace(/#Pigeon\S*/gi, '').trim(),
       author: c.author,
       modifiedFiles: [
         ...(c.modifiedFiles || []),
         ...(c.addedFiles || []),
         ...(c.removedFiles || []),
       ],
-    })).filter(c => c.message.length > 0);
+      voiceNote: c.sha ? voiceNoteBySha.get(c.sha) : undefined,
+    })).filter(c => c.message.length > 0 || Boolean(c.voiceNote));
 
     const allTouchedFiles = Array.from(new Set(
       push.commits.flatMap(c => [

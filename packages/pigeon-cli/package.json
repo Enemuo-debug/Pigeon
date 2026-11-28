@@ -1,0 +1,20 @@
+{
+  "name": "pigeon-cli",
+  "version": "1.0.0",
+  "description": "Pigeon Terminal Voice-to-Context CLI (#Pigeon.VN)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "bin": {
+    "pigeon": "./dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch"
+  },
+  "keywords": ["pigeon", "git", "voice-notes", "cli"],
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "typescript": "^5.6.3"
+  }
+}

@@ -32,6 +32,7 @@ export interface PushCommitItem {
   message: string;
   author?: string;
   modifiedFiles?: string[];
+  voiceNote?: string;
 }
 
 export interface PushSummaryGenerationInput {
@@ -43,6 +44,7 @@ export interface PushSummaryGenerationInput {
   gitDiff?: string;
   matchedGroupName?: string;
   depthContext: string[];
+  angle?: string;
 }
 
 export interface PostAuditResult {
@@ -282,9 +284,10 @@ export class GeminiService {
     const cleanCommits = input.commits
       .map(c => ({
         sha: c.sha ? c.sha.slice(0, 7) : 'commit',
-        message: c.message.replace(/#Pigeon\S*/g, '').trim(),
+        message: c.message.replace(/#Pigeon\S*/gi, '').trim(),
+        voiceNote: c.voiceNote?.trim() || undefined,
       }))
-      .filter(c => c.message.length > 0);
+      .filter(c => c.message.length > 0 || Boolean(c.voiceNote));
 
     const primaryCommit = cleanCommits[cleanCommits.length - 1]?.message || cleanCommits[0]?.message || 'Shipped updates';
 
@@ -296,6 +299,52 @@ export class GeminiService {
     )).slice(0, 3);
 
     const moduleText = modules.length > 0 ? modules.join(' and ') : 'the core stack';
+    const voiceNotes = cleanCommits.map(c => c.voiceNote).filter((v): v is string => Boolean(v));
+
+    if (voiceNotes.length > 0) {
+      const combinedNote = voiceNotes.join(' ');
+      let draft = '';
+      if (input.angle === 'SHORT_PUNCHY') {
+        draft = `${primaryCommit} (${moduleText}).
+
+${combinedNote}
+
+What's your rule of thumb before shipping a change like this?`;
+      } else if (input.angle === 'TECH_DEEP_DIVE') {
+        draft = `Technical breakdown of ${primaryCommit.toLowerCase()} in ${moduleText}:
+
+Why we made this change:
+${combinedNote}
+
+Touched commits:
+${cleanCommits.map(c => `• [${c.sha}] ${c.message || 'Voice-documented update'}`).join('\n')}
+
+How would you structure this differently in production?`;
+      } else if (input.angle === 'BUILD_IN_PUBLIC') {
+        draft = `Small shipping note from today's work on ${moduleText}:
+
+${combinedNote}
+
+Commits included:
+${cleanCommits.map(c => `• [${c.sha}] ${c.message || 'Voice-documented update'}`).join('\n')}
+
+Curious how other builders handle this in their own stack?`;
+      } else {
+        draft = `Just shipped ${primaryCommit.toLowerCase()} across ${moduleText}.
+
+Here's the real context behind this change:
+
+${combinedNote}
+
+What changed in this push:
+
+${cleanCommits.map(c => `• [${c.sha}] ${c.message || 'Voice-documented update'}`).join('\n')}
+
+What's a change you made recently where the "why" mattered more than the diff?`;
+      }
+      return this.humanizePost(draft);
+    }
+
     const hasFix = cleanCommits.some(c => /fix|bug|issue|patch|resolve|glitch|error/i.test(c.message));
     const hasRefactor = cleanCommits.some(c => /refactor|clean|optimi|perf|streamline|decouple/i.test(c.message));
 
@@ -372,9 +421,10 @@ What's a feature you recently shipped where the hardest part was keeping the imp
     const cleanCommits = input.commits
       .map(c => ({
         sha: c.sha ? c.sha.slice(0, 7) : 'commit',
-        message: c.message.replace(/#Pigeon\S*/g, '').trim(),
+        message: c.message.replace(/#Pigeon\S*/gi, '').trim(),
+        voiceNote: c.voiceNote?.trim() || undefined,
       }))
-      .filter(c => c.message.length > 0);
+      .filter(c => c.message.length > 0 || Boolean(c.voiceNote));
 
     const modules = Array.from(new Set(
       input.allTouchedFiles.map(f => {
@@ -401,7 +451,13 @@ You are ghostwriting an authentic, high-retention LinkedIn post for a pragmatic 
 The developer just pushed ${cleanCommits.length} commit(s) touching: ${modulesText}.
 
 COMMITS IN THIS PUSH:
-${cleanCommits.map((c, i) => `${i + 1}. [${c.sha}] ${c.message}`).join('\n')}
+${cleanCommits.map((c, i) => {
+  let entry = `${i + 1}. [${c.sha}] ${c.message}`;
+  if (c.voiceNote) {
+    entry += `\n   Developer's Voice Note: "${c.voiceNote}"`;
+  }
+  return entry;
+}).join('\n')}
 
 PROJECT SUMMARY:
 ${input.projectSummary.slice(0, 300) || 'Full-stack software engineering project'}

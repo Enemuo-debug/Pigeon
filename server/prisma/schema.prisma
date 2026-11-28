@@ -165,3 +165,10 @@ model DumpConfig {
   updatedAt      DateTime      @updatedAt
 }
 
+model CommitNote {
+  id         String   @id @default(cuid())
+  commitSha  String   @unique
+  transcript String   @db.Text
+  createdAt  DateTime @default(now())
+}
+

@@ -6,10 +6,12 @@ import jwt from 'jsonwebtoken';
 import fs from 'fs';
 import path from 'path';
 import { execSync } from 'child_process';
+import multer from 'multer';
+import { ElevenLabsClient } from '@elevenlabs/elevenlabs-js';
 import { prisma } from './db/prisma.js';
 import { WebhookService, PushPayload } from './services/webhook.service.js';
 import { GeminiService } from './services/gemini.service.js';
-import { OpenRouterService } from './services/openrouter.service.js';
+import { OpenRouterService, PostAngle } from './services/openrouter.service.js';
 import { GitHubAuthService } from './services/githubAuth.service.js';
 import { SocialAuthService } from './services/socialAuth.service.js';
 import { RepoIndexerService } from './services/repoIndexer.service.js';
@@ -622,6 +624,84 @@ app.put('/api/posts/:id', async (req: Request, res: Response) => {
     res.json({ success: true, post });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// 1-click Regenerate Angle for a draft post in the Approval Queue
+app.post('/api/posts/:id/regenerate', async (req: Request, res: Response) => {
+  try {
+    const id = req.params.id as string;
+    const angle = (req.body?.angle as PostAngle) || 'SHORT_PUNCHY';
+
+    const existing = await prisma.post.findUnique({
+      where: { id },
+      include: { socialAccount: true, repository: true },
+    });
+
+    if (!existing) {
+      return res.status(404).json({ error: 'Post not found' });
+    }
+
+    const commitNote = existing.commitSha
+      ? await prisma.commitNote.findUnique({ where: { commitSha: existing.commitSha } })
+      : null;
+
+    const touchedFiles = Array.isArray(existing.depthFilesAnalyzed)
+      ? (existing.depthFilesAnalyzed as string[])
+      : [];
+
+    let gitDiff = '';
+    if (existing.repository?.name && existing.commitSha) {
+      try {
+        const user = await prisma.user.findUnique({ where: { id: existing.repository.userId } });
+        const headers: Record<string, string> = {
+          Accept: 'application/vnd.github.v3.diff',
+          'User-Agent': 'Pigeon-App',
+        };
+        if (user?.accessToken) {
+          headers.Authorization = `Bearer ${user.accessToken}`;
+        }
+        const diffRes = await fetch(
+          `https://api.github.com/repos/${existing.repository.name}/commits/${existing.commitSha}`,
+          { headers, signal: AbortSignal.timeout(6000) }
+        );
+        if (diffRes.ok) {
+          gitDiff = await diffRes.text();
+        }
+      } catch {
+        // Diff optional during regeneration
+      }
+    }
+
+    const regeneratedContent = await OpenRouterService.generatePostFromDiff({
+      platform: existing.socialAccount?.platform || 'LINKEDIN',
+      toneProfile: existing.socialAccount?.toneProfile || {},
+      projectSummary: existing.repository?.projectSummary || '',
+      commits: [
+        {
+          sha: existing.commitSha,
+          message: existing.commitMessage,
+          modifiedFiles: touchedFiles,
+          voiceNote: commitNote?.transcript,
+        },
+      ],
+      allTouchedFiles: touchedFiles,
+      gitDiff,
+      matchedGroupName: existing.matchedGroupName || undefined,
+      depthContext: touchedFiles,
+      angle,
+    });
+
+    const updated = await prisma.post.update({
+      where: { id },
+      data: { generatedContent: regeneratedContent },
+      include: { repository: true, socialAccount: true },
+    });
+
+    return res.json({ success: true, post: updated, content: regeneratedContent, angle });
+  } catch (error: any) {
+    console.error('Regenerate angle error:', error);
+    return res.status(500).json({ error: error.message || 'Failed to regenerate post angle' });
   }
 });
 
@@ -1392,6 +1472,91 @@ app.post('/api/github/sync', async (req: Request, res: Response) => {
     res.json(result);
   } catch (error: any) {
     res.status(500).json({ error: error.message });
+  }
+});
+
+// Auth middleware for #Pigeon.VN CLI endpoints (supports JWT or PIGEON_API_KEY)
+const requireVoiceAuth = (req: Request, res: Response, next: express.NextFunction) => {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Authorization Bearer token required' });
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return res.status(401).json({ error: 'Authorization Bearer token required' });
+  }
+
+  if (process.env.PIGEON_API_KEY && token === process.env.PIGEON_API_KEY) {
+    return next();
+  }
+
+  try {
+    jwt.verify(token, process.env.JWT_SECRET || 'pigeon-jwt-secret-key-default');
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+};
+
+const voiceUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 50 * 1024 * 1024 },
+});
+
+// #Pigeon.VN: Transcribe commit voice note WAV via ElevenLabs Scribe
+app.post('/api/transcribe', requireVoiceAuth, voiceUpload.single('audio'), async (req: Request, res: Response) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({ error: 'Audio file field "audio" is required' });
+    }
+
+    const apiKey = process.env.ELEVENLABS_API_KEY;
+    if (!apiKey) {
+      return res.status(500).json({ error: 'ELEVENLABS_API_KEY is not configured on the server' });
+    }
+
+    const elevenlabs = new ElevenLabsClient({ apiKey });
+    const audioBlob = new Blob([new Uint8Array(req.file.buffer)], { type: 'audio/wav' });
+
+    const result = await elevenlabs.speechToText.convert({
+      file: audioBlob,
+      modelId: 'scribe_v1',
+    });
+
+    const transcript = typeof (result as any)?.text === 'string' ? (result as any).text.trim() : '';
+    return res.json({ transcript });
+  } catch (error: any) {
+    console.error('[#Pigeon.VN] Transcription error:', error);
+    return res.status(500).json({ error: error.message || 'Voice transcription failed' });
+  }
+});
+
+// #Pigeon.VN: Sync pending local commit voice note transcripts to PostgreSQL
+app.post('/api/voice-notes/sync', requireVoiceAuth, async (req: Request, res: Response) => {
+  try {
+    const { notes } = req.body;
+    if (!Array.isArray(notes)) {
+      return res.status(400).json({ error: 'Request body must include a "notes" array' });
+    }
+
+    let synced = 0;
+    for (const note of notes) {
+      const sha = typeof note?.sha === 'string' ? note.sha.trim() : '';
+      const transcript = typeof note?.transcript === 'string' ? note.transcript.trim() : '';
+      if (!sha || !transcript) continue;
+
+      await prisma.commitNote.upsert({
+        where: { commitSha: sha },
+        update: { transcript },
+        create: { commitSha: sha, transcript },
+      });
+      synced += 1;
+    }
+
+    return res.status(200).json({ synced });
+  } catch (error: any) {
+    console.error('[#Pigeon.VN] Sync error:', error);
+    return res.status(500).json({ error: error.message || 'Voice note sync failed' });
   }
 });
 

@@ -1,3 +1,4 @@
+import { getDevnetTransaction } from './services/solana.service.js';
 import express, { Request, Response } from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -29,6 +30,19 @@ app.use(express.json());
 // Health check
 app.get('/health', (req: Request, res: Response) => {
   res.json({ status: 'ok', service: 'Pigeon Server', timestamp: new Date() });
+});
+
+app.post('/api/solana/verify-transaction', async (req: Request, res: Response) => {
+  const signature = typeof req.body?.signature === 'string' ? req.body.signature.trim() : '';
+  if (!/^[1-9A-HJ-NP-Za-km-z]{64,88}$/.test(signature)) {
+    return res.status(400).json({ error: 'Enter a valid Solana transaction signature.' });
+  }
+  try {
+    const { status, ...result } = await getDevnetTransaction(signature);
+    res.status(status).json(result);
+  } catch {
+    res.status(502).json({ error: 'Solana devnet is unavailable. Try again shortly.' });
+  }
 });
 
 // GitHub OAuth: Get Authorization URL & Config Status

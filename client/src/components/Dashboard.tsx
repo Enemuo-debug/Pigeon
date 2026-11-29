@@ -1,3 +1,4 @@
+import { SolanaTransactionAttachment } from './SolanaTransactionAttachment';
 import React, { useState, useEffect } from 'react';
 import { 
   GitCommit, 
@@ -2926,6 +2927,15 @@ export const Dashboard: React.FC<DashboardProps> = ({ user, accounts: initialAcc
               value={editedContent}
               onChange={e => setEditedContent(e.target.value)}
               className="w-full bg-black/50 border border-white/[0.1] focus:border-white/30 rounded-2xl p-4 text-xs text-white focus:outline-none resize-none leading-relaxed font-sans"
+            />
+
+            <SolanaTransactionAttachment
+              key={editingDraft.id}
+              onAttach={url => setEditedContent(content =>
+                content.includes(url)
+                  ? content
+                  : [content.trimEnd(), `Solana devnet transaction: ${url}`].filter(Boolean).join('\n\n')
+              )}
             />
 
             <div className="flex items-center justify-end gap-3 pt-2">
